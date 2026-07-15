@@ -133,7 +133,7 @@ export default function AuthPage() {
         return;
       }
       if (data.isSubscribed) {
-        router.push(`/auth/otp?mobile=${mobile}`);
+        router.push('/');
       } else {
         router.push('/subscription');
       }

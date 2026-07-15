@@ -13,32 +13,34 @@ function setCookies(res: NextResponse, token: string, maxAge: number, userId: st
   res.cookies.delete('mr_ctoken');
 }
 
-async function checkGlobalPayin(gpIntentId: string): Promise<{
+async function checkGoCartStatus(gpTxnId: string): Promise<{
   paid: boolean;
   gpTxnId: string | null;
   amount: number;
   raw: object;
 } | null> {
   try {
-    const apiKey = process.env.GLOBALPAYIN_API_KEY!;
-    const res = await fetch(`https://app.globalpayin.com/api/payments/intents/${gpIntentId}`, {
-      headers: { Authorization: `Bearer ${apiKey}` },
+    const accessKey = process.env.GOCART_ACCESS_KEY!;
+    const secretKey = process.env.GOCART_SECRET_KEY!;
+    const res = await fetch(`https://app.genzdeal.com/payin/status/${gpTxnId}/`, {
+      headers: { AccessKey: accessKey, SecretKey: secretKey },
     });
-    if (!res.ok) return null;
 
     const data = await res.json();
-    const status  = String(data.data?.status ?? '').toLowerCase();
-    const gpTxnId = data.data?.transactionId ?? null;
-    const amount  = parseFloat(data.data?.amount ?? '0');
+    if (data.error) return null;
+
+    const status = String(data.details?.status ?? '').toLowerCase();
+    const rrn     = data.details?.rrn ?? null;
+    const amount  = parseFloat(data.details?.amount ?? '0');
 
     return {
-      paid:    status === 'success' || status === 'completed' || status === 'paid',
-      gpTxnId,
+      paid:    status === 'success',
+      gpTxnId: rrn,
       amount,
       raw:     data,
     };
   } catch (err) {
-    console.error('GlobalPayin status check error:', err);
+    console.error('GoCart status check error:', err);
     return null;
   }
 }
@@ -79,12 +81,12 @@ export async function POST(req: NextRequest) {
       return buildResponse(freshToken);
     }
 
-    // Fallback: poll GlobalPayin directly
+    // Fallback: poll GoCart PayIn status directly
     if (!pay.gp_intent_id) {
       return NextResponse.json({ success: false, message: 'Payment not completed yet' });
     }
 
-    const gpCheck = await checkGlobalPayin(pay.gp_intent_id);
+    const gpCheck = await checkGoCartStatus(pay.gp_intent_id);
 
     if (!gpCheck || !gpCheck.paid) {
       return NextResponse.json({ success: false, message: 'Payment not completed yet' });

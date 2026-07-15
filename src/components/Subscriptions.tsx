@@ -136,7 +136,11 @@ export default function SubscriptionsPage() {
         setPaymentData(data.data);
         setPaying(false);
       } else {
-        setError(data.message ?? 'Payment failed. Try again.');
+        const msg =
+          typeof data.message === 'string'
+            ? data.message
+            : (data.message?.message ?? 'Payment failed. Try again.');
+        setError(msg);
         setPaying(false);
       }
     } catch {

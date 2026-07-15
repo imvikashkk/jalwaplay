@@ -1,47 +1,32 @@
 import { NextRequest, NextResponse } from 'next/server';
+import pool from '@/lib/db';
 import { activateSubscription } from '@/lib/activateSubscription';
 
-function setCookies(res: NextResponse, token: string, maxAge: number, userId: string, mobile: string) {
-  const opts = { path: '/', maxAge, sameSite: 'lax' as const, httpOnly: true, secure: process.env.NODE_ENV === 'production' };
-  res.cookies.set('mr_has_sub', '1', opts);
-  res.cookies.set('mr_token', token, opts);
-  res.cookies.set('mr_uid', userId, { ...opts, httpOnly: false });
-  res.cookies.set('mr_mob', mobile, { ...opts, httpOnly: false });
-  // Click was consumed for this conversion — clear it so it can't attribute a later purchase
-  res.cookies.delete('mr_c');
-  res.cookies.delete('mr_ctoken');
-}
-
-// GlobalPayin redirects user here after payment
-export async function GET(req: NextRequest) {
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL!;
-  const { searchParams } = new URL(req.url);
-
-  const txnId   = searchParams.get('orderId') ?? searchParams.get('txnid') ?? searchParams.get('merchantOrderId') ?? '';
-  const status  = String(searchParams.get('status') ?? '').toLowerCase();
-  const gpTxnId = searchParams.get('transactionId') ?? searchParams.get('paymentId') ?? null;
-
-  if (!txnId || status !== 'success') {
-    return NextResponse.redirect(`${appUrl}/subscription`, 303);
-  }
-
+// GoCart PayIn webhook — called server-to-server once a transaction completes
+export async function POST(req: NextRequest) {
   try {
-    const amount = parseFloat(searchParams.get('amount') ?? '0') || 0;
-    const result = await activateSubscription(txnId, gpTxnId, Object.fromEntries(searchParams), amount);
+    const body = await req.json();
+    const gpTxnId = String(body.txnid ?? '');
+    const status = String(body.status ?? '').toLowerCase();
+    const amount = parseFloat(body.amount ?? '0') || 0;
 
-    if (!result) {
-      return NextResponse.redirect(`${appUrl}/subscription`, 303);
+    if (!gpTxnId || status !== 'success') {
+      return NextResponse.json({ success: false });
     }
 
-    const decoded  = Buffer.from(result.freshToken, 'base64').toString();
-    const [uid, mobile] = decoded.split(':');
-    const successUrl = `${appUrl}/?mr_purchase=1&txnid=${encodeURIComponent(txnId)}&amount=${encodeURIComponent(searchParams.get('amount') ?? '0')}`;
-    const res        = NextResponse.redirect(successUrl, 303);
-    const secsLeft   = Math.ceil((result.newEndDate.getTime() - Date.now()) / 1000);
-    setCookies(res, result.freshToken, secsLeft > 0 ? secsLeft : 216000, uid ?? '', mobile ?? '');
-    return res;
+    const payRes = await pool.query(
+      `SELECT txn_id FROM payments WHERE gp_intent_id = $1`,
+      [gpTxnId],
+    );
+    if (payRes.rows.length === 0) {
+      return NextResponse.json({ success: false, message: 'Unknown transaction' });
+    }
+
+    await activateSubscription(payRes.rows[0].txn_id, body.bank_ref_num ?? null, body, amount);
+
+    return NextResponse.json({ success: true });
   } catch (err) {
-    console.error('payment/callback GET error:', err);
-    return NextResponse.redirect(`${appUrl}/subscription`, 303);
+    console.error('payment/callback webhook error:', err);
+    return NextResponse.json({ success: false }, { status: 500 });
   }
 }

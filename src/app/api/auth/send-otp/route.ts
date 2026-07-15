@@ -2,11 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import pool from '@/lib/db';
 import { generateUserToken } from '@/lib/userAuth';
 
-function generateOTP() {
-  return Math.floor(100000 + Math.random() * 900000).toString();
-}
-
 const CLICK_ATTRIBUTION_TTL_MS = 60 * 60 * 48 * 1000; // 48 hours
+const DEFAULT_SECS = 60 * 60 * 24 * 3; // 3 days if no subscription
 
 export async function POST(req: NextRequest) {
   try {
@@ -39,31 +36,19 @@ export async function POST(req: NextRequest) {
 
     // Check if this mobile already has an active subscription
     const subCheck = await pool.query(
-      `SELECT s.id, s.end_date FROM subscriptions s
+      `SELECT s.id,
+              GREATEST(EXTRACT(EPOCH FROM (s.end_date - NOW()))::int, 60) AS secs_left
+       FROM subscriptions s
        JOIN users u ON u.id = s.user_id
        WHERE u.mobile = $1 AND s.status = 'active' AND s.end_date > NOW()
-       LIMIT 1`,
+       ORDER BY s.end_date DESC LIMIT 1`,
       [mobile],
     );
 
-    if (subCheck.rows.length > 0) {
-      // Subscribed user — send OTP to verify identity
-      const otp = generateOTP();
-      const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
+    const hasActiveSub = subCheck.rows.length > 0;
+    const secsLeft = hasActiveSub ? subCheck.rows[0].secs_left : DEFAULT_SECS;
 
-      await pool.query(`UPDATE otps SET is_used = true WHERE mobile = $1 AND is_used = false`, [mobile]);
-      await pool.query(`INSERT INTO otps (mobile, otp, expires_at) VALUES ($1, $2, $3)`, [mobile, otp, expiresAt]);
-
-      const smsUrl = `https://api.authkey.io/request?authkey=${process.env.OTP_AUTHKEY}&mobile=${mobile}&country_code=91&sid=${process.env.OTP_SID}&otp=${otp}`;
-      const smsRes = await fetch(smsUrl);
-      if (!smsRes.ok) {
-        return NextResponse.json({ success: false, message: 'Failed to send OTP' }, { status: 500 });
-      }
-
-      return NextResponse.json({ success: true, isSubscribed: true });
-    }
-
-    // Unsubscribed user — upsert user, set auth token, send to subscription page
+    // Upsert user and log them straight in — no OTP step
     const userRes = await pool.query(
       `INSERT INTO users (mobile) VALUES ($1)
        ON CONFLICT (mobile) DO UPDATE SET updated_at = NOW()
@@ -71,19 +56,19 @@ export async function POST(req: NextRequest) {
       [mobile],
     );
     const userId: number = userRes.rows[0].id;
-    const token = generateUserToken(userId, 60 * 60 * 24 * 3); // 3 days
+    const token = generateUserToken(userId, secsLeft);
 
-    const response = NextResponse.json({ success: true, isSubscribed: false });
+    const response = NextResponse.json({ success: true, isSubscribed: hasActiveSub });
     response.cookies.set('mr_token', token, {
       path: '/',
-      maxAge: 60 * 60 * 24 * 3,
+      maxAge: secsLeft,
       sameSite: 'lax',
       httpOnly: true,
       secure: process.env.NODE_ENV === 'production',
     });
-    response.cookies.set('mr_has_sub', '0', {
+    response.cookies.set('mr_has_sub', hasActiveSub ? '1' : '0', {
       path: '/',
-      maxAge: 60 * 60 * 24 * 3,
+      maxAge: secsLeft,
       sameSite: 'lax',
       httpOnly: true,
       secure: process.env.NODE_ENV === 'production',

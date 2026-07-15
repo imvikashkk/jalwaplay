@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 
-// Legacy route kept for compatibility — GlobalPay uses /api/payment/callback
+// Legacy route kept for compatibility — GoCart PayIn has no browser redirect
 export async function GET(req: NextRequest) {
   const appUrl = process.env.NEXT_PUBLIC_APP_URL!;
   return NextResponse.redirect(`${appUrl}/subscription`, 303);
